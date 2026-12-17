@@ -1,31 +1,53 @@
 # Architecture
 
-## Purpose
+## Layers
 
-`io.github.trysac:hex-bank-reconciliation` is a small, dependency-free Java library: Bank reconciliation with DDD (matching rules as policies) and a chunked batch adapter that resumes from its last checkpoint
+The build file is fixed to one Maven module, so the four hexagonal layers are top-level packages
+under `io.github.trysac.hex_bank_reconciliation`:
 
-## Shape
+| Package | Layer | May import |
+|---|---|---|
+| `domain` | Domain | Only the JDK. |
+| `application` | Application (use cases, inbound and outbound ports) | Domain and the JDK. |
+| `adapters` | Adapters (batch, persistence, CSV) | Application, domain and the JDK. |
+| `bootstrap` | Composition root | Adapters, application and domain. |
 
-```text
-caller code --> package io.github.trysac.hex_bank_reconciliation (src/main/java)
-                    |
-                    +-- final classes with static, pure functions; no I/O, no global mutable state
-                    +-- package-private helpers (optional)
-```
+Dependencies always point inward. ArchUnit tests in
+`src/test/java/.../architecture/HexagonalArchitectureTest.java` enforce the rules in `make ci`:
+the domain is framework-free, ports are interfaces, and no adapter is called from the domain or
+the application core.
 
-- **Public API**: every `public` class and member of the package. Package-private classes may
-  change without a major version.
-- **Errors**: invalid input throws an `IllegalArgumentException` subclass of the library (such as
-  `BlankInputException`) documented with `@throws`; null arguments throw `NullPointerException`.
-  The library never prints or exits.
-- **Side effects**: none. If a feature needs I/O, accept an `InputStream`, a `Reader` or a small
-  interface instead of opening resources, and record the choice in an ADR.
+## Flow
 
-## Quality contract
+1. `CheckpointedBatchAdapter` loads the checkpoint of its job from the `CheckpointStore` port.
+2. It reads chunks of `100` statement lines through the `StatementLineReader` port.
+3. Each chunk goes to the `Reconcile` inbound port; `ReconcileUseCase` runs the `Reconciliation`
+   aggregate with the configured matching policy.
+4. After every chunk the adapter saves a `Checkpoint` (last committed line number). A failure
+   aborts the chunk before its commit, so the next run resumes after the last committed line:
+   no committed chunk is reprocessed and no line is skipped.
 
-`scripts/Check.java` is the single definition of the gates; `fabrica.json` tells the factory and CI
-how to run it. See [TESTING.md](TESTING.md).
+## Decision log
 
-## Decisions
+The ADR in `docs/decisions/` records the batch decision (a plain chunked, checkpointed adapter
+instead of Jakarta Batch). The remaining design decisions are recorded here:
 
-Architecture decisions are recorded in [decisions/](decisions/) as numbered ADRs.
+- **Single-module packages as layers.** The factory build file is fixed to one Maven module, so
+  the layers are top-level packages, not Maven modules. ArchUnit replaces module boundaries as
+  the enforcement mechanism.
+- **Chosen adapters.** Outbound only: a bounded CSV statement-line reader (CSV is the only bank
+  file format in scope), an in-memory checkpoint store with a 1024-entry eviction policy for
+  tests and demos, and the chunked batch adapter. No web, messaging or database adapter is
+  shipped; hosts implement the ports for their infrastructure.
+- **Event handling.** The `Reconciliation` aggregate raises domain events synchronously onto an
+  immutable, in-run list (sealed `DomainEvent` hierarchy: `LineMatched`, `DifferenceDetected`).
+  There is no event bus and no async dispatch: a failed run never leaves partially applied side
+  effects, and callers read the events from the aggregate after the run.
+- **Error model.** One base error, `ReconciliationException`, extends `IllegalArgumentException`
+  and carries a stable machine-readable `code` (`DOMAIN_VALIDATION`, `BATCH_FAILURE`). Messages
+  never quote more than a short prefix of the offending input.
+- **Size limits.** `Money` two decimal places and bounded magnitude; references and job ids at
+  most 64 characters; a reconciliation run at most 10 000 lines and 10 000 payments; the CSV
+  reader at most 100 000 lines of at most 512 characters; the many-to-one subset search bounded
+  to groups of at most 8 payments among the leading 20 candidates; the in-memory checkpoint store
+  evicts the oldest job beyond 1024 entries.

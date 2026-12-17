@@ -1,19 +1,19 @@
 # hex-bank-reconciliation
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/Trysac/u1326-hex-bank-reconciliation/actions/workflows/ci.yml/badge.svg)](https://github.com/Trysac/u1326-hex-bank-reconciliation/actions/workflows/ci.yml)
+Bank reconciliation with DDD: matching rules are domain policies and the chunked batch adapter
+resumes from its last checkpoint instead of restarting from zero.
 
-Bank reconciliation with DDD (matching rules as policies) and a chunked batch adapter that resumes from its last checkpoint
+## Why
 
-## Problem
-
-Describe in two or three sentences the concrete problem this utility solves, who hits it, and what
-they do today without it. Replace this paragraph when the first real feature lands.
+Reconciliation jobs that restart from zero after a failure waste work and hide unmatched items.
+This library puts the matching rules in the domain (`ExactMatch`, `ToleranceMatch`,
+`ManyToOneMatch`), keeps the use case `Reconcile` behind an inbound port, and commits a
+checkpoint after every chunk of `100` statement lines so a failed run resumes exactly where it
+stopped, without reprocessing committed chunks and without skipping lines.
 
 ## Install
 
-Maven coordinates `io.github.trysac:hex-bank-reconciliation`. Until it is published to Maven Central, build
-it from a release tag with `mvn install`, then declare:
+Maven:
 
 ```xml
 <dependency>
@@ -23,31 +23,41 @@ it from a release tag with `mvn install`, then declare:
 </dependency>
 ```
 
-Requires Java 21 or newer. No dependencies outside the standard library.
-
 ## Usage
 
 ```java
-import io.github.trysac.hex_bank_reconciliation.Text;
-
-// normalize trims surrounding whitespace and lower-cases the text.
-String name = Text.normalize("  Hello World "); // "hello world"
-
-// Blank input is rejected explicitly instead of returning an empty string.
-Text.normalize("   "); // throws BlankInputException ("input is blank")
+ReconcileUseCase reconcile = ReconciliationBootstrap.reconcileUseCase(new ExactMatch());
+CheckpointStore checkpoints = ReconciliationBootstrap.inMemoryCheckpointStore();
+CheckpointedBatchAdapter batch = ReconciliationBootstrap.batchAdapter(
+    new CsvStatementLineReader(new StringReader("INV-1,100.00,2025-01-02\n")),
+    checkpoints, reconcile, "daily-reconciliation");
+BatchOutcome outcome = batch.run(List.of(
+    new BankPayment("INV-1", Money.of("100.00"), LocalDate.of(2025, 1, 2))));
 ```
 
-## Documentation
-
-- [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/decisions/)
-- [Testing](docs/TESTING.md) and [security](docs/SECURITY.md)
-- [Project record](docs/PROJECT.md) and [stack](docs/STACK.md)
-- [Changelog](CHANGELOG.md) and [contributing guide](CONTRIBUTING.md)
+The CSV format is one row per statement line: `reference,amount,date` with an ISO-8601 date.
+Every difference is reported, never hidden: `MISSING_ENTRY`, `DUPLICATE_ENTRY`,
+`AMOUNT_MISMATCH` and `DATE_MISMATCH`.
 
 ## How to verify
 
-Run `make ci` from the repository root. It runs the same gate as the factory and CI, and it must pass before a pull request.
+```bash
+mvn dependency:go-offline
+mvn test
+java scripts/Check.java
+```
+
+`mvn test` runs the unit, property (jqwik) and ArchUnit layer-rule tests offline; no network,
+container or external service is required. `java scripts/Check.java` runs the full gate sequence
+(format, lint, tests with coverage, documentation, secret scan).
+
+## Architecture
+
+Hexagonal, in one Maven module with four top-level layer packages under
+`io.github.trysac.hex_bank_reconciliation`: `domain` (pure JDK), `application` (use cases and
+ports), `adapters` (inbound/outbound) and `bootstrap` (wiring). Dependencies point inward and
+ArchUnit tests enforce the rules in CI. See `docs/ARCHITECTURE.md` and `docs/dominio.md`.
 
 ## License
 
-[MIT](LICENSE) (c) 2026 Miguel Gomez
+MIT
