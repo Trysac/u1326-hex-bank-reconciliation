@@ -13,7 +13,13 @@ stopped, without reprocessing committed chunks and without skipping lines.
 
 ## Install
 
-Maven:
+The artifact is not on Maven Central yet. Build it from the source (Java 21, Maven 3.9):
+
+```bash
+git clone https://github.com/Trysac/u1326-hex-bank-reconciliation
+cd u1326-hex-bank-reconciliation
+mvn install -DskipTests
+```
 
 ```xml
 <dependency>
